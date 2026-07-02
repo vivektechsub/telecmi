@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<title>TeleCMI Agent</title>
+<style>
+/* ── Tokens ─────────────────────────────────────────────────────── */
+:root {
+  --bg:       #0d0f14;
+  --surface:  #161921;
+  --card:     #1e2230;
+  --border:   #2a2f40;
+  --accent:   #4f6ef7;
+  --green:    #22c55e;
+  --red:      #ef4444;
+  --amber:    #f59e0b;
+  --blue:     #38bdf8;
+  --text:     #e2e8f0;
+  --muted:    #64748b;
+  --mono:     'JetBrains Mono','Fira Code',monospace;
+  --body:     'Inter',system-ui,sans-serif;
+  --r:        14px;
+  --safe-b:   env(safe-area-inset-bottom, 0px);
+}
+*, *::before, *::after { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+html, body { height:100%; overflow:hidden; }
+body { font-family:var(--body); background:var(--bg); color:var(--text); display:flex; flex-direction:column; }
+
+/* ── Typography helpers ─── */
+.mono { font-family:var(--mono); }
+.muted { color:var(--muted); }
+.small { font-size:12px; }
+
+/* ── Scrollable regions ─── */
+.scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; }
+::-webkit-scrollbar { width:3px; } ::-webkit-scrollbar-thumb { background:var(--border); border-radius:4px; }
+
+/* ════════════════════════════════════════════════════════════════
+   LOGIN
+   ════════════════════════════════════════════════════════════════ */
+#login-screen {
+  display:flex; align-items:center; justify-content:center;
+  min-height:100%; padding:20px;
+  background:radial-gradient(ellipse at 50% 0%,#1a2040,var(--bg) 70%);
+}
+.login-card {
+  background:var(--card); border:1px solid var(--border); border-radius:22px;
+  padding:36px 28px; width:100%; max-width:400px;
+  box-shadow:0 32px 80px #00000077;
+}
+.login-logo { display:flex; align-items:center; gap:14px; margin-bottom:28px; }
+.login-logo .icon {
+  width:48px; height:48px; border-radius:14px; flex-shrink:0;
+  background:linear-gradient(135deg,var(--accent),#7c3aed);
+  display:flex; align-items:center; justify-content:center; font-size:24px;
+}
+.login-logo h1 { font-size:21px; font-weight:800; }
+.login-logo p  { font-size:12px; color:var(--muted); margin-top:2px; }
+
+.field { margin-bottom:16px; }
+.field label { display:block; font-size:12px; color:var(--muted); font-weight:600; letter-spacing:.04em; margin-bottom:6px; text-transform:uppercase; }
+input, textarea, select {
+  width:100%; background:var(--surface); border:1.5px solid var(--border);
+  border-radius:10px; color:var(--text); font-family:var(--body);
+  font-size:15px; padding:12px 14px; outline:none;
+  transition:border-color .15s; -webkit-appearance:none; appearance:none;
+}
+input:focus, textarea:focus, select:focus { border-color:var(--accent); }
+.error-msg { color:var(--red); font-size:13px; margin-top:10px; min-height:18px; }
+
+/* ── Buttons ─── */
+.btn {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  font-family:var(--body); font-weight:700; border:none; border-radius:10px;
+  cursor:pointer; transition:all .15s; -webkit-appearance:none; outline:none;
+  font-size:14px; padding:12px 20px; letter-spacing:.01em;
+}
+.btn:disabled { opacity:.4; cursor:not-allowed; pointer-events:none; }
+.btn:active:not(:disabled) { transform:scale(.95); }
+.btn-primary { background:var(--accent); color:#fff; width:100%; padding:14px; font-size:15px; border-radius:12px; }
+.btn-primary:active { background:#3d5ce8; }
+.btn-green  { background:#16502a; color:var(--green); border:1px solid #22c55e55; }
+.btn-green:active { background:#1e6635; }
+.btn-red    { background:#4a1010; color:var(--red);   border:1px solid #ef444455; }
+.btn-red:active { background:#6b1515; }
+.btn-ghost  { background:var(--border); color:var(--text); }
+.btn-ghost:active { filter:brightness(1.3); }
+.btn-blue   { background:#0c3a52; color:var(--blue);  border:1px solid #38bdf855; }
+.btn-sm  { padding:8px 14px; font-size:13px; border-radius:8px; }
+.btn-xs  { padding:6px 11px; font-size:12px; border-radius:7px; }
+.btn-full { width:100%; }
+.btn-icon { padding:10px; border-radius:10px; font-size:18px; min-width:44px; min-height:44px; }
+
+/* ════════════════════════════════════════════════════════════════
+   APP SHELL
+   ════════════════════════════════════════════════════════════════ */
+#app-screen { display:none; flex-direction:column; height:100%; }
+
+/* ── Top bar ─── */
+.topbar {
+  display:flex; align-items:center; justify-content:space-between;
+  padding:0 16px; height:56px; flex-shrink:0;
+  background:var(--surface); border-bottom:1px solid var(--border);
+}
+.topbar-left  { display:flex; align-items:center; gap:10px; }
+.topbar-right { display:flex; align-items:center; gap:8px; }
+.topbar-brand { font-weight:800; font-size:16px; }
+.ws-dot { width:8px; height:8px; border-radius:50%; background:var(--green); box-shadow:0 0 6px var(--green); flex-shrink:0; }
+.ws-dot.offline { background:var(--red); box-shadow:0 0 6px var(--red); }
+
+.agent-pill {
+  display:flex; align-items:center; gap:7px;
+  background:var(--card); border:1px solid var(--border);
+  border-radius:20px; padding:4px 12px 4px 6px;
+}
+.agent-avatar {
+  width:26px; height:26px; border-radius:50%;
+  background:linear-gradient(135deg,var(--accent),#7c3aed);
+  display:flex; align-items:center; justify-content:center;
+  font-weight:800; font-size:11px; color:#fff;
+}
+.agent-name { font-size:13px; font-weight:600; max-width:80px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* ── Status bar (below topbar) ─── */
+.status-bar {
+  display:flex; gap:4px; padding:8px 12px; flex-shrink:0;
+  background:var(--surface); border-bottom:1px solid var(--border);
+  overflow-x:auto; -webkit-overflow-scrolling:touch;
+}
+.status-bar::-webkit-scrollbar { display:none; }
+.status-btn {
+  flex:1; min-width:90px; padding:9px 10px; font-size:12px; font-weight:700;
+  font-family:var(--body); border:1.5px solid var(--border); border-radius:10px;
+  background:transparent; color:var(--muted); cursor:pointer;
+  transition:all .15s; white-space:nowrap; text-align:center;
+}
+.status-btn:active { transform:scale(.95); }
+.status-btn[data-active="available"] { background:#0c2e40; border-color:var(--blue);  color:var(--blue);  }
+.status-btn[data-active="dialer"]    { background:#1a3a1a; border-color:var(--green); color:var(--green); }
+.status-btn[data-active="break"]     { background:#3a2a00; border-color:var(--amber); color:var(--amber); }
+
+/* ── Tab content area ─── */
+.tab-area { flex:1; overflow:hidden; position:relative; }
+.tab-pane { display:none; flex-direction:column; height:100%; }
+.tab-pane.active { display:flex; }
+.tab-scroll { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:14px; display:flex; flex-direction:column; gap:14px; }
+
+/* ── Bottom nav ─── */
+.bottom-nav {
+  display:flex; background:var(--surface);
+  border-top:1px solid var(--border); flex-shrink:0;
+  padding-bottom:var(--safe-b);
+}
+.nav-item {
+  flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  padding:10px 4px 8px; cursor:pointer; color:var(--muted); font-size:10px; font-weight:600;
+  transition:color .15s; border:none; background:none; font-family:var(--body);
+  gap:3px; -webkit-tap-highlight-color:transparent; letter-spacing:.02em;
+}
+.nav-item .nav-icon { font-size:20px; line-height:1; }
+.nav-item.active { color:var(--accent); }
+.nav-item.active .nav-icon { filter:drop-shadow(0 0 4px var(--accent)); }
+
+/* ── Cards ─── */
+.card { background:var(--card); border:1px solid var(--border); border-radius:var(--r); overflow:hidden; }
+.card-header { display:flex; align-items:center; justify-content:space-between; padding:14px 16px; border-bottom:1px solid var(--border); }
+.card-title  { font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px; }
+.card-body   { padding:16px; }
+
+/* ════════════════════════════════════════════════════════════════
+   TAB: LIVE CALL
+   ════════════════════════════════════════════════════════════════ */
+.live-call-card {
+  background:linear-gradient(160deg,#0d1a3a,#101525);
+  border-color:#4f6ef730; flex-shrink:0;
+}
+.live-badge { display:inline-flex; align-items:center; gap:6px; font-size:11px; font-weight:800; color:var(--red); letter-spacing:.1em; }
+.pulse-dot { width:8px; height:8px; border-radius:50%; background:var(--red); animation:pulse 1.4s ease infinite; }
+@keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.3;transform:scale(.75)} }
+
+.call-timer { font-size:52px; font-weight:800; font-family:var(--mono); color:var(--accent); letter-spacing:4px; text-align:center; margin:8px 0 20px; }
+.call-meta { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px; }
+.call-meta-item label { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; display:block; margin-bottom:3px; }
+.call-meta-item .val  { font-size:15px; font-weight:700; font-family:var(--mono); }
+
+.call-number-display {
+  background:#0a1020; border:1px solid var(--border); border-radius:12px;
+  padding:14px 16px; margin-bottom:18px; text-align:center;
+}
+.call-number-display .num { font-size:24px; font-weight:800; font-family:var(--mono); color:var(--green); letter-spacing:2px; }
+.call-number-display .sub { font-size:12px; color:var(--muted); margin-top:3px; }
+
+.call-action-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.call-action-grid .btn { padding:14px; font-size:14px; border-radius:12px; }
+.btn-hangup-big {
+  grid-column:1/-1; background:#6b1515; color:var(--red);
+  border:1px solid #ef444455; font-size:16px; padding:16px;
+  border-radius:14px;
+}
+.btn-hangup-big:active { background:#8b2020; }
+
+.no-call-state { text-align:center; padding:48px 20px; }
+.no-call-state .ico { font-size:56px; margin-bottom:14px; }
+.no-call-state h3 { font-size:17px; font-weight:700; margin-bottom:6px; }
+.no-call-state p  { font-size:13px; color:var(--muted); line-height:1.5; }
+
+/* ── Auto-answer row ─── */
+.aa-row {
+  display:flex; align-items:center; justify-content:space-between;
+  background:var(--card); border:1px solid var(--border); border-radius:12px;
+  padding:14px 16px;
+}
+.aa-info h4 { font-size:14px; font-weight:700; }
+.aa-info p  { font-size:12px; color:var(--muted); margin-top:2px; }
+.toggle-switch { position:relative; width:50px; height:28px; flex-shrink:0; cursor:pointer; }
+.toggle-switch input { opacity:0; width:0; height:0; position:absolute; }
+.toggle-track {
+  position:absolute; inset:0; background:var(--border); border-radius:28px;
+  transition:background .2s; border:1px solid var(--border);
+}
+.toggle-track::after {
+  content:''; position:absolute; width:22px; height:22px; left:2px; top:2px;
+  background:#fff; border-radius:50%; transition:transform .2s;
+  box-shadow:0 1px 4px #0006;
+}
+.toggle-switch input:checked + .toggle-track { background:var(--green); border-color:var(--green); }
+.toggle-switch input:checked + .toggle-track::after { transform:translateX(22px); }
+
+/* ════════════════════════════════════════════════════════════════
+   TAB: DIALER
+   ════════════════════════════════════════════════════════════════ */
+.dial-display {
+  background:#0a1020; border:1px solid var(--border); border-radius:14px;
+  padding:18px 16px 14px; text-align:center; position:relative;
+}
+.dial-display input {
+  background:transparent; border:none; font-size:28px; font-family:var(--mono);
+  font-weight:700; text-align:center; color:var(--text); letter-spacing:3px;
+  width:100%; padding:0; caret-color:var(--accent);
+}
+.dial-display input::placeholder { color:var(--border); }
+.dial-display input:focus { outline:none; }
+.dial-backspace {
+  position:absolute; right:14px; top:50%; transform:translateY(-50%);
+  background:none; border:none; color:var(--muted); font-size:22px;
+  cursor:pointer; padding:8px; border-radius:8px; line-height:1;
+}
+.dial-backspace:active { background:var(--border); }
+
+.dialpad { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin:14px 0; }
+.dial-key {
+  background:var(--surface); border:1px solid var(--border); border-radius:14px;
+  padding:16px 8px; text-align:center; cursor:pointer;
+  transition:background .1s, transform .1s; user-select:none;
+  min-height:64px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+}
+.dial-key:active { background:var(--border); transform:scale(.93); }
+.dial-key .num   { font-size:22px; font-weight:700; font-family:var(--mono); line-height:1; }
+.dial-key .alpha { font-size:9px;  color:var(--muted); letter-spacing:.12em; margin-top:3px; }
+
+.dial-options { display:flex; flex-direction:column; gap:10px; margin-bottom:14px; }
+
+.dial-call-btn {
+  background:var(--green); color:#000; font-size:18px; font-weight:800;
+  padding:18px; border-radius:16px; width:100%; border:none;
+  cursor:pointer; transition:all .15s; letter-spacing:.02em; font-family:var(--body);
+}
+.dial-call-btn:active { background:#16a349; transform:scale(.97); }
+.dial-call-btn:disabled { opacity:.4; cursor:not-allowed; }
+#dial-status { font-size:13px; text-align:center; min-height:20px; margin-top:6px; }
+
+.webrtc-row { display:flex; gap:8px; }
+.webrtc-row input { flex:1; }
+
+/* ════════════════════════════════════════════════════════════════
+   TAB: NOTES
+   ════════════════════════════════════════════════════════════════ */
+.note-form .field { margin-bottom:12px; }
+.note-form textarea { min-height:90px; resize:vertical; }
+.notes-list { display:flex; flex-direction:column; gap:10px; }
+.note-item { background:var(--surface); border-radius:12px; padding:14px; border-left:3px solid var(--accent); }
+.note-meta { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+.note-contact { font-size:13px; font-weight:700; }
+.note-time    { font-size:11px; color:var(--muted); }
+.note-phone   { font-size:12px; color:var(--muted); font-family:var(--mono); margin-bottom:6px; }
+.note-msg     { font-size:13px; line-height:1.5; }
+
+/* ════════════════════════════════════════════════════════════════
+   TAB: EVENTS
+   ════════════════════════════════════════════════════════════════ */
+.event-log { display:flex; flex-direction:column; gap:2px; }
+.ev-item { display:flex; gap:10px; padding:8px 0; border-bottom:1px solid #1a1f2e; align-items:flex-start; }
+.ev-time { font-size:11px; font-family:var(--mono); color:var(--muted); white-space:nowrap; padding-top:1px; }
+.ev-text { font-size:12px; font-family:var(--mono); flex:1; word-break:break-all; line-height:1.4; }
+.ev-incoming { color:#7dd3fc; } .ev-live { color:#a78bfa; } .ev-cdr { color:#86efac; }
+.ev-note { color:var(--amber); } .ev-status { color:#fb923c; } .ev-call { color:#67e8f9; }
+.ev-error { color:var(--red); }
+
+/* ════════════════════════════════════════════════════════════════
+   INCOMING CALL OVERLAY (full-screen on mobile)
+   ════════════════════════════════════════════════════════════════ */
+#incoming-overlay {
+  display:none; position:fixed; inset:0; z-index:999;
+  background:linear-gradient(160deg,#0a2015,#0d1520,#0a0d14);
+  flex-direction:column; align-items:center; justify-content:center;
+  padding:40px 24px; animation:fadeUp .3s ease;
+}
+#incoming-overlay.show { display:flex; }
+@keyframes fadeUp { from{opacity:0;transform:translateY(30px)} to{opacity:1;transform:none} }
+
+.incoming-ring-icon {
+  font-size:80px; margin-bottom:20px;
+  animation:ring 0.6s ease infinite alternate;
+}
+@keyframes ring { from{transform:rotate(-10deg) scale(1)} to{transform:rotate(10deg) scale(1.05)} }
+.incoming-label { font-size:14px; color:var(--muted); letter-spacing:.1em; text-transform:uppercase; margin-bottom:8px; }
+.incoming-number { font-size:36px; font-weight:800; font-family:var(--mono); color:var(--green); margin-bottom:6px; text-align:center; }
+.incoming-sub    { font-size:14px; color:var(--muted); margin-bottom:60px; }
+
+.incoming-btns { display:flex; gap:24px; width:100%; max-width:280px; }
+.btn-answer {
+  flex:1; background:var(--green); color:#000; border:none; border-radius:50%;
+  width:80px; height:80px; font-size:32px; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 0 30px #22c55e55; transition:transform .15s;
+}
+.btn-answer:active { transform:scale(.9); }
+.btn-decline {
+  flex:1; background:var(--red); color:#fff; border:none; border-radius:50%;
+  width:80px; height:80px; font-size:32px; cursor:pointer;
+  display:flex; align-items:center; justify-content:center;
+  box-shadow:0 0 30px #ef444455; transition:transform .15s;
+}
+.btn-decline:active { transform:scale(.9); }
+.btn-answer-label, .btn-decline-label { font-size:12px; color:var(--muted); margin-top:8px; text-align:center; }
+
+.incoming-btn-col { display:flex; flex-direction:column; align-items:center; }
+
+/* ── empty state ─── */
+.empty-state { text-align:center; padding:36px 16px; color:var(--muted); }
+.empty-state .ico { font-size:40px; margin-bottom:10px; }
+.empty-state p { font-size:13px; line-height:1.5; }
+
+/* ════════════════════════════════════════════════════════════════
+   DESKTOP overrides (≥ 700px)
+   ════════════════════════════════════════════════════════════════ */
+@media (min-width:700px) {
+  .bottom-nav { display:none; }
+  .status-bar { display:none; }
+  #app-screen { overflow:hidden; }
+
+  .desktop-layout { display:flex !important; height:100%; overflow:hidden; }
+
+  /* sidebar nav */
+  .sidebar {
+    width:220px; flex-shrink:0; background:var(--surface);
+    border-right:1px solid var(--border); display:flex; flex-direction:column;
+    padding:20px 12px; gap:4px;
+  }
+  .sidebar-brand {
+    display:flex; align-items:center; gap:10px; padding:8px 12px; margin-bottom:16px;
+  }
+  .sidebar-brand .icon { font-size:22px; }
+  .sidebar-brand span  { font-weight:800; font-size:15px; }
+  .sidebar-item {
+    display:flex; align-items:center; gap:12px;
+    padding:11px 14px; border-radius:10px; cursor:pointer;
+    font-size:14px; font-weight:600; color:var(--muted); border:none;
+    background:none; font-family:var(--body); transition:all .15s; width:100%;
+    text-align:left;
+  }
+  .sidebar-item .icon { font-size:18px; }
+  .sidebar-item:hover  { background:var(--card); color:var(--text); }
+  .sidebar-item.active { background:var(--card); color:var(--accent); }
+
+  .sidebar-bottom { margin-top:auto; display:flex; flex-direction:column; gap:8px; }
+  .sidebar-agent {
+    display:flex; align-items:center; gap:10px; padding:10px 12px;
+    background:var(--card); border-radius:10px; border:1px solid var(--border);
+  }
+  .sidebar-agent .name { font-size:13px; font-weight:700; }
+  .sidebar-agent .ws   { font-size:11px; color:var(--muted); }
+
+  .desktop-main { flex:1; overflow:hidden; display:flex; flex-direction:column; }
+  .desktop-topbar {
+    display:flex; align-items:center; justify-content:space-between;
+    padding:0 24px; height:56px; flex-shrink:0;
+    background:var(--surface); border-bottom:1px solid var(--border);
+  }
+  .desktop-topbar-title { font-size:15px; font-weight:700; }
+
+  /* status toggles in desktop topbar */
+  .desktop-status { display:flex; gap:4px; }
+  .desktop-status button {
+    padding:7px 16px; font-size:12px; font-weight:700; font-family:var(--body);
+    border:1.5px solid var(--border); border-radius:9px;
+    background:transparent; color:var(--muted); cursor:pointer; transition:all .15s;
+  }
+  .desktop-status button[data-active="available"] { background:#0c2e40; border-color:var(--blue);  color:var(--blue);  }
+  .desktop-status button[data-active="dialer"]    { background:#1a3a1a; border-color:var(--green); color:var(--green); }
+  .desktop-status button[data-active="break"]     { background:#3a2a00; border-color:var(--amber); color:var(--amber); }
+
+  .desktop-content { flex:1; overflow-y:auto; padding:24px; display:grid; grid-template-columns:1fr 380px; gap:20px; align-content:start; }
+
+  .tab-area { display:none; }
+  .desktop-layout { display:flex; }
+
+  #incoming-overlay { border-radius:20px; inset:40px; max-width:440px; max-height:640px; margin:auto; }
+}
+</style>
+</head>
+<body>
+
+<!-- ══════════════════════════════════════════════════════ LOGIN -->
+<div id="login-screen">
+  <div class="login-card">
+    <div class="login-logo">
+      <div class="icon">📞</div>
+      <div><h1>TeleCMI Agent</h1><p>Call Centre Dashboard</p></div>
+    </div>
+    <div class="field"><label>Agent User ID</label><input type="text" id="user-id" placeholder="e.g. 103_1111112" autocomplete="username"/></div>
+    <div class="field"><label>Password</label><input type="password" id="password" placeholder="••••••••" autocomplete="current-password"/></div>
+    <div class="field">
+      <label>SBC Region</label>
+      <select id="sbc-region">
+        <option value="sbcind.telecmi.com">🇮🇳 India</option>
+        <option value="sbcsg.telecmi.com">🌏 Asia Pacific</option>
+        <option value="sbcuk.telecmi.com">🇬🇧 Europe</option>
+        <option value="sbcus.telecmi.com">🇺🇸 Americas</option>
+      </select>
+    </div>
+    <button class="btn btn-primary" onclick="doLogin()">🔐 Sign In</button>
+    <div class="error-msg" id="login-error"></div>
+  </div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════ APP -->
+<div id="app-screen">
+
+  <!-- ── MOBILE layout ─────────────────────────────────── -->
+  <!-- Topbar -->
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="ws-dot" id="ws-dot"></div>
+      <span class="topbar-brand">TeleCMI</span>
+    </div>
+    <div class="topbar-right">
+      <div id="break-info-mob" style="font-size:12px;color:var(--amber);font-family:var(--mono)"></div>
+      <div class="agent-pill">
+        <div class="agent-avatar" id="agent-initial-mob">?</div>
+        <span class="agent-name" id="agent-name-mob">Agent</span>
+      </div>
+      <button class="btn btn-ghost btn-xs" onclick="doLogout()">Out</button>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div class="status-bar">
+    <button class="status-btn" id="sb-available" onclick="setStatus('available')">🔵 Available</button>
+    <button class="status-btn" id="sb-dialer"    onclick="setStatus('dialer')">🟢 Dialer</button>
+    <button class="status-btn" id="sb-break"     onclick="setStatus('break')">🟡 Break</button>
+  </div>
+
+  <!-- Tab content -->
+  <div class="tab-area">
+
+    <!-- TAB: Call -->
+    <div class="tab-pane active" id="tab-call">
+      <div class="tab-scroll">
+
+        <!-- Live call card -->
+        <div class="card live-call-card">
+          <div class="card-header">
+            <div class="card-title">📡 Live Call <span class="live-badge"><span class="pulse-dot"></span>LIVE</span></div>
+            <!-- Auto-answer toggle -->
+            <label class="toggle-switch" title="Auto-answer incoming calls">
+              <input type="checkbox" id="aa-chk" onchange="onAutoAnswerChange()"/>
+              <div class="toggle-track"></div>
+            </label>
+          </div>
+          <div class="card-body">
+            <div id="no-call-state" class="no-call-state">
+              <div class="ico">🔇</div>
+              <h3>No Active Call</h3>
+              <p>Incoming calls will appear here automatically.<br>Use the Dialer tab to place a call.</p>
+            </div>
+            <div id="active-call-state" style="display:none">
+              <div class="call-timer" id="call-timer">00:00</div>
+              <div class="call-number-display">
+                <div class="num" id="ci-number">—</div>
+                <div class="sub" id="ci-sub">Incoming · Ringing</div>
+              </div>
+              <div class="call-action-grid">
+                <button class="btn btn-green" onclick="callAction('hold')">⏸ Hold</button>
+                <button class="btn btn-ghost" onclick="callAction('unhold')">▶️ Resume</button>
+                <button class="btn btn-ghost" onclick="callAction('mute')">🔇 Mute</button>
+                <button class="btn btn-ghost" onclick="callAction('unmute')">🔊 Unmute</button>
+                <button class="btn btn-hangup-big" onclick="callAction('hangup')">📴 End Call</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Auto-answer info -->
+        <div class="aa-row">
+          <div class="aa-info">
+            <h4>Auto-Answer</h4>
+            <p id="aa-label">Off — tap toggle above to enable</p>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="aa-chk2" onchange="syncAA(this)"/>
+            <div class="toggle-track"></div>
+          </label>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- TAB: Dialer -->
+    <div class="tab-pane" id="tab-dialer">
+      <div class="tab-scroll">
+
+        <!-- Number display -->
+        <div class="dial-display">
+          <input type="tel" id="dial-number" placeholder="Enter number…" inputmode="tel" oninput="syncDialInput()"/>
+          <button class="dial-backspace" onclick="dialBackspace()">⌫</button>
+        </div>
+
+        <!-- Dialpad -->
+        <div class="dialpad">
+          <div class="dial-key" onclick="dialPress('1')"><div class="num">1</div><div class="alpha"> </div></div>
+          <div class="dial-key" onclick="dialPress('2')"><div class="num">2</div><div class="alpha">ABC</div></div>
+          <div class="dial-key" onclick="dialPress('3')"><div class="num">3</div><div class="alpha">DEF</div></div>
+          <div class="dial-key" onclick="dialPress('4')"><div class="num">4</div><div class="alpha">GHI</div></div>
+          <div class="dial-key" onclick="dialPress('5')"><div class="num">5</div><div class="alpha">JKL</div></div>
+          <div class="dial-key" onclick="dialPress('6')"><div class="num">6</div><div class="alpha">MNO</div></div>
+          <div class="dial-key" onclick="dialPress('7')"><div class="num">7</div><div class="alpha">PQRS</div></div>
+          <div class="dial-key" onclick="dialPress('8')"><div class="num">8</div><div class="alpha">TUV</div></div>
+          <div class="dial-key" onclick="dialPress('9')"><div class="num">9</div><div class="alpha">WXYZ</div></div>
+          <div class="dial-key" onclick="dialPress('*')"><div class="num">*</div><div class="alpha"> </div></div>
+          <div class="dial-key" onclick="dialPress('0')"><div class="num">0</div><div class="alpha">+</div></div>
+          <div class="dial-key" onclick="dialPress('#')"><div class="num">#</div><div class="alpha"> </div></div>
+        </div>
+
+        <!-- Options -->
+        <div class="dial-options">
+          <div class="field" style="margin:0"><label>Region</label>
+            <select id="dial-region">
+              <option value="india">🇮🇳 India (click2call/ind)</option>
+              <option value="global">🌐 Global (click2call)</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0"><label>Caller ID</label>
+            <select id="callerid-select"><option value="">— Default —</option></select>
+          </div>
+        </div>
+
+        <button class="dial-call-btn" id="btn-place-call" onclick="placeManualCall()">📞 Place Call</button>
+        <div id="dial-status"></div>
+
+        <!-- WebRTC direct -->
+        <div class="card" style="margin-top:4px">
+          <div class="card-header"><div class="card-title">🔗 WebRTC Direct Call</div></div>
+          <div class="card-body">
+            <div class="webrtc-row">
+              <input type="tel" id="webrtc-number" placeholder="Number with country code" inputmode="tel"/>
+              <button class="btn btn-blue btn-sm" onclick="placeWebRTCCall()">Call</button>
+            </div>
+            <p class="small muted" style="margin-top:8px">Uses browser mic via PIOPIY SDK</p>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- TAB: Notes -->
+    <div class="tab-pane" id="tab-notes">
+      <div class="tab-scroll">
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">📝 Add Note</div></div>
+          <div class="card-body note-form">
+            <div class="field"><label>Contact Name</label><input type="text" id="note-name" placeholder="Full name"/></div>
+            <div class="field"><label>Phone (with country code)</label><input type="tel" id="note-phone" placeholder="919XXXXXXXXX" inputmode="tel"/></div>
+            <div class="field"><label>Note</label><textarea id="note-msg" placeholder="Sales lead, callback needed…"></textarea></div>
+            <button class="btn btn-primary" onclick="submitNote()">💾 Save Note</button>
+            <div id="note-status" style="font-size:13px;margin-top:10px;min-height:20px"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🗒 Recent Notes</div>
+            <span id="notes-count" class="small muted"></span>
+          </div>
+          <div class="card-body" style="padding:12px">
+            <div class="notes-list" id="notes-list">
+              <div class="empty-state"><div class="ico">📋</div><p>No notes yet.<br>Notes you add will appear here.</p></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- TAB: Log -->
+    <div class="tab-pane" id="tab-log">
+      <div class="tab-scroll">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">⚡ Live Events</div>
+            <button class="btn btn-ghost btn-xs" onclick="clearLog()">Clear</button>
+          </div>
+          <div class="card-body" style="padding:10px">
+            <div class="event-log" id="event-log">
+              <div class="ev-item"><span class="ev-time">--:--</span><span class="ev-text muted">Waiting…</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /tab-area -->
+
+  <!-- Bottom nav (mobile) -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" id="nav-call"   onclick="switchTab('call')">
+      <span class="nav-icon">📡</span>Call
+    </button>
+    <button class="nav-item"        id="nav-dialer" onclick="switchTab('dialer')">
+      <span class="nav-icon">📲</span>Dialer
+    </button>
+    <button class="nav-item"        id="nav-notes"  onclick="switchTab('notes')">
+      <span class="nav-icon">📝</span>Notes
+    </button>
+    <button class="nav-item"        id="nav-log"    onclick="switchTab('log')">
+      <span class="nav-icon">⚡</span>Log
+    </button>
+  </nav>
+
+  <!-- ── DESKTOP layout (injected by JS) ──────────────── -->
+  <div class="desktop-layout" id="desktop-layout" style="display:none">
+
+    <!-- Sidebar -->
+    <div class="sidebar">
+      <div class="sidebar-brand"><span class="icon">📞</span><span>TeleCMI</span></div>
+      <button class="sidebar-item active" id="si-call"   onclick="switchDesktopTab('call')"><span class="icon">📡</span>Live Call</button>
+      <button class="sidebar-item"        id="si-dialer" onclick="switchDesktopTab('dialer')"><span class="icon">📲</span>Dialer</button>
+      <button class="sidebar-item"        id="si-notes"  onclick="switchDesktopTab('notes')"><span class="icon">📝</span>Notes</button>
+      <button class="sidebar-item"        id="si-log"    onclick="switchDesktopTab('log')"><span class="icon">⚡</span>Event Log</button>
+      <div class="sidebar-bottom">
+        <div class="sidebar-agent">
+          <div class="agent-avatar" id="agent-initial-desk">?</div>
+          <div>
+            <div class="name" id="agent-name-desk">Agent</div>
+            <div class="ws" id="ws-text-desk">Connecting…</div>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm btn-full" onclick="doLogout()">Sign Out</button>
+      </div>
+    </div>
+
+    <!-- Main area -->
+    <div class="desktop-main">
+      <!-- Desktop topbar -->
+      <div class="desktop-topbar">
+        <div class="desktop-topbar-title" id="desk-tab-title">Live Call</div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <div id="break-info-desk" style="font-size:12px;color:var(--amber);font-family:var(--mono)"></div>
+          <div class="desktop-status">
+            <button id="ds-available" onclick="setStatus('available')">🔵 Available</button>
+            <button id="ds-dialer"    onclick="setStatus('dialer')">🟢 Dialer</button>
+            <button id="ds-break"     onclick="setStatus('break')">🟡 Break</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Desktop content (reuses same tab-panes via JS cloning is complex — use display grid approach) -->
+      <div class="desktop-content" id="desktop-content">
+        <!-- Populated by JS -->
+      </div>
+    </div>
+
+  </div><!-- /desktop-layout -->
+
+</div><!-- /app-screen -->
+
+<!-- ── Incoming call overlay ──────────────────────────── -->
+<div id="incoming-overlay">
+  <div class="incoming-ring-icon">📲</div>
+  <div class="incoming-label">Incoming Call</div>
+  <div class="incoming-number" id="overlay-number">+91 XXXXXXXXXX</div>
+  <div class="incoming-sub" id="overlay-sub">Ringing…</div>
+  <div class="incoming-btns">
+    <div class="incoming-btn-col">
+      <button class="btn-answer" onclick="answerIncoming()">✅</button>
+      <div class="btn-answer-label">Answer</div>
+    </div>
+    <div class="incoming-btn-col">
+      <button class="btn-decline" onclick="rejectIncoming()">📵</button>
+      <div class="btn-decline-label">Decline</div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/piopiy.min.js"></script>
+<script>
+// ════════════════════════════════════════════════════════════════
+// STATE
+// ════════════════════════════════════════════════════════════════
+let TOKEN = null, AGENT = null;
+let piopiy = null, ws = null;
+let callTimerInt = null, callStart = null;
+let currentCall  = null;
+let _localNotes  = [];
+let _autoAnswer  = false;
+let _agentStatus = 'dialer';
+let _isDesktop   = false;
+const API = '';
+
+// ════════════════════════════════════════════════════════════════
+// RESPONSIVE — detect desktop and switch layout
+// ════════════════════════════════════════════════════════════════
+function checkLayout() {
+  const wasDesktop = _isDesktop;
+  _isDesktop = window.innerWidth >= 700;
+  if (_isDesktop === wasDesktop) return;
+
+  const app = document.getElementById('app-screen');
+  if (!app || app.style.display === 'none') return;
+
+  if (_isDesktop) {
+    mountDesktopLayout();
+  } else {
+    unmountDesktopLayout();
+  }
+}
+
+function mountDesktopLayout() {
+  document.querySelector('.topbar').style.display   = 'none';
+  document.querySelector('.status-bar').style.display = 'none';
+  document.querySelector('.tab-area').style.display  = 'none';
+  document.querySelector('.bottom-nav').style.display = 'none';
+  document.getElementById('desktop-layout').style.display = 'flex';
+  renderDesktopContent(_currentDeskTab || 'call');
+}
+
+function unmountDesktopLayout() {
+  document.querySelector('.topbar').style.display   = '';
+  document.querySelector('.status-bar').style.display = '';
+  document.querySelector('.tab-area').style.display  = '';
+  document.querySelector('.bottom-nav').style.display = '';
+  document.getElementById('desktop-layout').style.display = 'none';
+}
+
+let _currentDeskTab = 'call';
+
+function switchDesktopTab(tab) {
+  _currentDeskTab = tab;
+  document.querySelectorAll('.sidebar-item').forEach(el => el.classList.remove('active'));
+  const si = document.getElementById(`si-${tab}`);
+  if (si) si.classList.add('active');
+  const titles = { call:'Live Call', dialer:'Dialer', notes:'Notes', log:'Event Log' };
+  document.getElementById('desk-tab-title').textContent = titles[tab] || tab;
+  renderDesktopContent(tab);
+}
+
+function renderDesktopContent(tab) {
+  const container = document.getElementById('desktop-content');
+  // For desktop we reuse the same HTML by moving the tab-pane children
+  // We render different layouts per tab
+  if (tab === 'call') {
+    container.style.gridTemplateColumns = '1fr 360px';
+    container.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <div class="card live-call-card" id="desk-live-card">
+          <div class="card-header">
+            <div class="card-title">📡 Live Call <span class="live-badge"><span class="pulse-dot"></span>LIVE</span></div>
+            <label class="toggle-switch" title="Auto-answer">
+              <input type="checkbox" id="desk-aa-chk" onchange="syncAA(this)"/>
+              <div class="toggle-track"></div>
+            </label>
+          </div>
+          <div class="card-body" id="desk-call-body">
+            ${buildCallBody()}
+          </div>
+        </div>
+        <div class="aa-row">
+          <div class="aa-info"><h4>Auto-Answer</h4><p id="desk-aa-label">${_autoAnswer?'ON — Calls answered automatically':'Off — toggle to enable'}</p></div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:18px">
+        ${buildNotesFormHTML()}
+      </div>`;
+    // sync checkbox state
+    const chk = document.getElementById('desk-aa-chk');
+    if (chk) chk.checked = _autoAnswer;
+    renderNotes(_localNotes);
+  } else if (tab === 'dialer') {
+    container.style.gridTemplateColumns = '1fr 1fr';
+    container.innerHTML = `
+      <div>${buildDialerHTML()}</div>
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="card">
+          <div class="card-header"><div class="card-title">🔗 WebRTC Direct</div></div>
+          <div class="card-body">
+            <div class="webrtc-row" style="margin-bottom:8px">
+              <input type="tel" id="webrtc-number" placeholder="Number with country code" inputmode="tel"/>
+              <button class="btn btn-blue btn-sm" onclick="placeWebRTCCall()">Call</button>
+            </div>
+            <p class="small muted">Uses browser microphone via PIOPIY SDK</p>
+          </div>
+        </div>
+      </div>`;
+    // Re-attach callerids
+    loadCallerIds();
+  } else if (tab === 'notes') {
+    container.style.gridTemplateColumns = '1fr 1fr';
+    container.innerHTML = `
+      <div>${buildNotesFormHTML()}</div>
+      <div class="card">
+        <div class="card-header"><div class="card-title">🗒 Recent Notes</div><span id="notes-count-desk" class="small muted"></span></div>
+        <div class="card-body" style="padding:12px"><div class="notes-list" id="notes-list"></div></div>
+      </div>`;
+    renderNotes(_localNotes);
+  } else if (tab === 'log') {
+    container.style.gridTemplateColumns = '1fr';
+    container.innerHTML = `
+      <div class="card">
+        <div class="card-header"><div class="card-title">⚡ Live Event Log</div><button class="btn btn-ghost btn-xs" onclick="clearLog()">Clear</button></div>
+        <div class="card-body" style="padding:10px"><div class="event-log" id="event-log"></div></div>
+      </div>`;
+    // move log items
+    const src = document.getElementById('event-log-store');
+    if (src) {
+      document.getElementById('event-log').innerHTML = src.innerHTML;
+    }
+  }
+}
+
+function buildCallBody() {
+  if (currentCall) {
+    return `<div class="call-timer">${document.getElementById('call-timer')?.textContent||'00:00'}</div>
+      <div class="call-number-display">
+        <div class="num">${esc(currentCall.number||'—')}</div>
+        <div class="sub">${esc(currentCall.direction)} · ${esc(currentCall.status)}</div>
+      </div>
+      <div class="call-action-grid">
+        <button class="btn btn-green" onclick="callAction('hold')">⏸ Hold</button>
+        <button class="btn btn-ghost" onclick="callAction('unhold')">▶️ Resume</button>
+        <button class="btn btn-ghost" onclick="callAction('mute')">🔇 Mute</button>
+        <button class="btn btn-ghost" onclick="callAction('unmute')">🔊 Unmute</button>
+        <button class="btn btn-hangup-big" onclick="callAction('hangup')">📴 End Call</button>
+      </div>`;
+  }
+  return `<div class="no-call-state"><div class="ico">🔇</div><h3>No Active Call</h3><p>Incoming calls appear here automatically.</p></div>`;
+}
+
+function buildDialerHTML() {
+  return `<div class="card">
+    <div class="card-header"><div class="card-title">📲 Manual Dialer</div><button class="btn btn-ghost btn-xs" onclick="clearDial()">✕ Clear</button></div>
+    <div class="card-body">
+      <div class="dial-display" style="margin-bottom:14px">
+        <input type="tel" id="dial-number" placeholder="Enter number…" inputmode="tel" oninput="syncDialInput()"/>
+        <button class="dial-backspace" onclick="dialBackspace()">⌫</button>
+      </div>
+      <div class="dialpad">
+        <div class="dial-key" onclick="dialPress('1')"><div class="num">1</div><div class="alpha"> </div></div>
+        <div class="dial-key" onclick="dialPress('2')"><div class="num">2</div><div class="alpha">ABC</div></div>
+        <div class="dial-key" onclick="dialPress('3')"><div class="num">3</div><div class="alpha">DEF</div></div>
+        <div class="dial-key" onclick="dialPress('4')"><div class="num">4</div><div class="alpha">GHI</div></div>
+        <div class="dial-key" onclick="dialPress('5')"><div class="num">5</div><div class="alpha">JKL</div></div>
+        <div class="dial-key" onclick="dialPress('6')"><div class="num">6</div><div class="alpha">MNO</div></div>
+        <div class="dial-key" onclick="dialPress('7')"><div class="num">7</div><div class="alpha">PQRS</div></div>
+        <div class="dial-key" onclick="dialPress('8')"><div class="num">8</div><div class="alpha">TUV</div></div>
+        <div class="dial-key" onclick="dialPress('9')"><div class="num">9</div><div class="alpha">WXYZ</div></div>
+        <div class="dial-key" onclick="dialPress('*')"><div class="num">*</div><div class="alpha"> </div></div>
+        <div class="dial-key" onclick="dialPress('0')"><div class="num">0</div><div class="alpha">+</div></div>
+        <div class="dial-key" onclick="dialPress('#')"><div class="num">#</div><div class="alpha"> </div></div>
+      </div>
+      <div class="dial-options">
+        <div class="field" style="margin:0"><label>Region</label>
+          <select id="dial-region">
+            <option value="india">🇮🇳 India</option>
+            <option value="global">🌐 Global</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0"><label>Caller ID</label>
+          <select id="callerid-select"><option value="">— Default —</option></select>
+        </div>
+      </div>
+      <button class="dial-call-btn" id="btn-place-call" onclick="placeManualCall()">📞 Place Call</button>
+      <div id="dial-status"></div>
+    </div>
+  </div>`;
+}
+
+function buildNotesFormHTML() {
+  return `<div class="card">
+    <div class="card-header"><div class="card-title">📝 Add Note</div></div>
+    <div class="card-body note-form">
+      <div class="field"><label>Contact Name</label><input type="text" id="note-name" placeholder="Full name"/></div>
+      <div class="field"><label>Phone (with country code)</label><input type="tel" id="note-phone" placeholder="919XXXXXXXXX" inputmode="tel"/></div>
+      <div class="field"><label>Note</label><textarea id="note-msg" placeholder="Sales lead, callback needed…"></textarea></div>
+      <button class="btn btn-primary" onclick="submitNote()">💾 Save Note</button>
+      <div id="note-status" style="font-size:13px;margin-top:10px;min-height:20px"></div>
+    </div>
+  </div>`;
+}
+
+// ════════════════════════════════════════════════════════════════
+// TAB SWITCHING (mobile)
+// ════════════════════════════════════════════════════════════════
+function switchTab(tab) {
+  document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.getElementById(`tab-${tab}`).classList.add('active');
+  document.getElementById(`nav-${tab}`).classList.add('active');
+}
+
+// ════════════════════════════════════════════════════════════════
+// LOGIN
+// ════════════════════════════════════════════════════════════════
+async function doLogin() {
+  const userId   = document.getElementById('user-id').value.trim();
+  const password = document.getElementById('password').value.trim();
+  const sbc      = document.getElementById('sbc-region').value;
+  const errEl    = document.getElementById('login-error');
+  errEl.textContent = '';
+  if (!userId || !password) { errEl.textContent = 'User ID and password required.'; return; }
+  try {
+    const res  = await fetch(`${API}/api/login`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({user_id:userId, password})
+    });
+    const data = await res.json();
+    if (!res.ok) { errEl.textContent = data.detail || 'Login failed'; return; }
+    TOKEN = data.token; AGENT = data.agent;
+
+    // Show app
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('app-screen').style.display   = 'flex';
+
+    // Set agent info in all slots
+    const name = AGENT.name || AGENT.id || 'Agent';
+    const init = name[0].toUpperCase();
+    ['mob','desk'].forEach(s => {
+      const n = document.getElementById(`agent-name-${s}`);
+      const a = document.getElementById(`agent-initial-${s}`);
+      if(n) n.textContent = name;
+      if(a) a.textContent = init;
+    });
+
+    setStatusUI('dialer');
+    initPiopiy(userId, password, sbc);
+    connectWebSocket();
+    loadNotes();
+    loadBreakInfo();
+    loadCallerIds();
+    checkLayout();
+    window.addEventListener('resize', checkLayout);
+  } catch(e) { errEl.textContent = 'Network error — is the server running?'; }
+}
+
+// ════════════════════════════════════════════════════════════════
+// PIOPIY SDK
+// ════════════════════════════════════════════════════════════════
+function initPiopiy(userId, password, sbcUri) {
+  piopiy = new PIOPIY({ name: AGENT.name || userId, debug:false, autoplay:true, ringTime:60 });
+
+  piopiy.on('login',       o => { if(o.code===200) logEv('WebRTC SBC logged in ✓','ev-live'); });
+  piopiy.on('loginFailed', o => logEv(`SBC login failed: ${o.code}`,'ev-error'));
+
+  piopiy.on('inComingCall', o => {
+    const ph = o.from || o.caller || 'Unknown';
+    currentCall = { direction:'Incoming', number:ph, status:'Ringing' };
+    logEv(`📲 Incoming from ${ph}`, 'ev-incoming');
+    if (_autoAnswer) {
+      updateCallUI(ph, 'Incoming', 'Auto-answering…');
+      logEv('🤖 Auto-answering…', 'ev-incoming');
+      setTimeout(() => piopiy.answer(), 400);
+    } else {
+      showOverlay(ph);
+      updateCallUI(ph, 'Incoming', 'Ringing');
+    }
+  });
+
+  piopiy.on('trying',   o => logEv('Trying outbound…','ev-call'));
+  piopiy.on('ringing',  o => { logEv('🔔 Ringing','ev-call'); updateStatus('Ringing'); });
+
+  piopiy.on('answered', o => {
+    hideOverlay();
+    logEv('✅ Answered','ev-call');
+    updateStatus('Active');
+    startCallTimer();
+  });
+
+  piopiy.on('hold',   o => { updateStatus('On Hold'); logEv('⏸ On hold','ev-live'); });
+  piopiy.on('unhold', o => { updateStatus('Active');  logEv('▶️ Resumed','ev-live'); });
+
+  piopiy.on('hangup', o => { logEv('📴 Hangup','ev-call'); endCall(); });
+  piopiy.on('ended',  o => {
+    logEv(`📵 Ended (${o.code})`,'ev-cdr');
+    const num = currentCall?.number;
+    endCall();
+    if (num) {
+      const np = document.getElementById('note-phone');
+      if (np) np.value = num;
+    }
+  });
+
+  piopiy.on('error',  o => logEv(`⚠️ SDK Error ${o.code}`,'ev-error'));
+  piopiy.on('logout', o => logEv('Logged out of SBC','ev-status'));
+
+  piopiy.login(userId, password, sbcUri);
+}
+
+// ════════════════════════════════════════════════════════════════
+// CALL UI
+// ════════════════════════════════════════════════════════════════
+function updateCallUI(number, direction, status) {
+  currentCall = { ...(currentCall||{}), number, direction, status };
+
+  // Mobile
+  document.getElementById('no-call-state').style.display    = 'none';
+  document.getElementById('active-call-state').style.display = 'block';
+  document.getElementById('ci-number').textContent = number;
+  document.getElementById('ci-sub').textContent    = `${direction} · ${status}`;
+
+  // Desktop (if rendered)
+  const db = document.getElementById('desk-call-body');
+  if (db) db.innerHTML = buildCallBody();
+}
+
+function updateStatus(status) {
+  if (!currentCall) return;
+  currentCall.status = status;
+  document.getElementById('ci-sub').textContent = `${currentCall.direction} · ${status}`;
+  const db = document.getElementById('desk-call-body');
+  if (db) db.innerHTML = buildCallBody();
+}
+
+function endCall() {
+  hideOverlay();
+  stopCallTimer();
+  currentCall = null;
+  document.getElementById('no-call-state').style.display    = 'block';
+  document.getElementById('active-call-state').style.display = 'none';
+  const db = document.getElementById('desk-call-body');
+  if (db) db.innerHTML = buildCallBody();
+}
+
+function startCallTimer() {
+  callStart = Date.now();
+  clearInterval(callTimerInt);
+  callTimerInt = setInterval(() => {
+    const s = Math.floor((Date.now()-callStart)/1000);
+    const t = `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+    const el = document.getElementById('call-timer');
+    if (el) el.textContent = t;
+  }, 1000);
+}
+
+function stopCallTimer() {
+  clearInterval(callTimerInt);
+  const el = document.getElementById('call-timer');
+  if (el) el.textContent = '00:00';
+}
+
+function callAction(action) {
+  if (!piopiy) return;
+  ({ answer:()=>piopiy.answer(), reject:()=>piopiy.reject(), hangup:()=>piopiy.terminate(),
+     hold:()=>piopiy.hold(), unhold:()=>piopiy.unHold(), mute:()=>piopiy.mute(), unmute:()=>piopiy.unMute()
+  })[action]?.();
+  logEv(`Action: ${action}`,'ev-status');
+}
+
+// ════════════════════════════════════════════════════════════════
+// INCOMING OVERLAY
+// ════════════════════════════════════════════════════════════════
+function showOverlay(phone) {
+  document.getElementById('overlay-number').textContent = phone;
+  document.getElementById('incoming-overlay').classList.add('show');
+}
+function hideOverlay() {
+  document.getElementById('incoming-overlay').classList.remove('show');
+}
+function answerIncoming() { hideOverlay(); callAction('answer'); }
+function rejectIncoming() { hideOverlay(); callAction('reject'); endCall(); }
+
+// ════════════════════════════════════════════════════════════════
+// STATUS TOGGLE
+// ════════════════════════════════════════════════════════════════
+function setStatus(status) {
+  setStatusUI(status);
+  logEv(`Status → ${status.toUpperCase()}`, 'ev-status');
+  if (status === 'break') loadBreakInfo();
+  else {
+    document.getElementById('break-info-mob').textContent  = '';
+    document.getElementById('break-info-desk').textContent = '';
+  }
+  fetch(`${API}/api/status`, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({token:TOKEN, status})
+  }).catch(()=>{});
+}
+
+function setStatusUI(status) {
+  _agentStatus = status;
+  // Mobile status bar
+  ['available','dialer','break'].forEach(s => {
+    const b = document.getElementById(`sb-${s}`);
+    if (b) { if(status===s) b.setAttribute('data-active',s); else b.removeAttribute('data-active'); }
+  });
+  // Desktop status buttons
+  ['available','dialer','break'].forEach(s => {
+    const b = document.getElementById(`ds-${s}`);
+    if (b) { if(status===s) b.setAttribute('data-active',s); else b.removeAttribute('data-active'); }
+  });
+}
+
+async function loadBreakInfo() {
+  try {
+    const res  = await fetch(`${API}/api/break/${TOKEN}`);
+    const data = await res.json();
+    const txt  = data.break_sec ? `☕ ${data.break_sec}` : '';
+    document.getElementById('break-info-mob').textContent  = txt;
+    document.getElementById('break-info-desk').textContent = txt;
+  } catch(e) {}
+}
+
+// ════════════════════════════════════════════════════════════════
+// AUTO-ANSWER
+// ════════════════════════════════════════════════════════════════
+function onAutoAnswerChange() {
+  const chk = document.getElementById('aa-chk');
+  syncAA(chk);
+}
+
+function syncAA(source) {
+  _autoAnswer = source.checked;
+  // Sync all toggle instances
+  ['aa-chk','aa-chk2','desk-aa-chk'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el !== source) el.checked = _autoAnswer;
+  });
+  const msg = _autoAnswer ? 'ON — calls answered automatically' : 'Off — toggle to enable';
+  ['aa-label','desk-aa-label'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = msg;
+  });
+  logEv(`Auto-answer ${_autoAnswer?'ENABLED':'DISABLED'}`, 'ev-status');
+}
+
+// ════════════════════════════════════════════════════════════════
+// DIALER
+// ════════════════════════════════════════════════════════════════
+function dialPress(key) {
+  const inp = document.getElementById('dial-number');
+  if (inp) inp.value += key;
+}
+function dialBackspace() {
+  const inp = document.getElementById('dial-number');
+  if (inp) inp.value = inp.value.slice(0,-1);
+}
+function clearDial() {
+  const inp = document.getElementById('dial-number');
+  if (inp) inp.value = '';
+  const st = document.getElementById('dial-status');
+  if (st) { st.textContent=''; st.style.color=''; }
+}
+function syncDialInput() {}
+
+async function placeManualCall() {
+  const to       = (document.getElementById('dial-number')?.value||'').replace(/\s+/g,'');
+  const region   = document.getElementById('dial-region')?.value || 'india';
+  const callerid = document.getElementById('callerid-select')?.value || '';
+  const statusEl = document.getElementById('dial-status');
+  const btn      = document.getElementById('btn-place-call');
+  if (!to || to.length < 7) {
+    if(statusEl){ statusEl.style.color='var(--red)'; statusEl.textContent='⚠️ Enter a valid number'; }
+    return;
+  }
+  if(btn) btn.disabled = true;
+  if(statusEl){ statusEl.style.color='var(--muted)'; statusEl.textContent='📡 Initiating…'; }
+  try {
+    const res  = await fetch(`${API}/api/call/manual`, {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({token:TOKEN, to, region, callerid})
+    });
+    const data = await res.json();
+    if (data.code === 200) {
+      if(statusEl){ statusEl.style.color='var(--green)'; statusEl.textContent=`✅ ${data.msg}`; }
+      updateCallUI(to, 'Outgoing', 'Dialing');
+      startCallTimer();
+      const np = document.getElementById('note-phone');
+      if(np) np.value = to;
+      logEv(`📲 Manual call → ${to}`,'ev-call');
+      if (!_isDesktop) switchTab('call');
+    } else {
+      if(statusEl){ statusEl.style.color='var(--red)'; statusEl.textContent=`❌ ${data.msg||'Failed'}`; }
+    }
+  } catch(e) {
+    if(statusEl){ statusEl.style.color='var(--red)'; statusEl.textContent='❌ Network error'; }
+  } finally {
+    if(btn) btn.disabled = false;
+  }
+}
+
+function placeWebRTCCall() {
+  const num = document.getElementById('webrtc-number')?.value.trim();
+  if (!num || !piopiy) return;
+  piopiy.call(num);
+  updateCallUI(num, 'Outgoing', 'Trying');
+  logEv(`🔗 WebRTC call → ${num}`,'ev-call');
+  if (!_isDesktop) switchTab('call');
+}
+
+async function loadCallerIds() {
+  if (!TOKEN) return;
+  try {
+    const res  = await fetch(`${API}/api/callerids/${TOKEN}`);
+    const data = await res.json();
+    const ids  = data.callerid || [];
+    document.querySelectorAll('#callerid-select').forEach(sel => {
+      sel.innerHTML = '<option value="">— Default CallerID —</option>';
+      ids.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.pstn;
+        opt.textContent = `${c.pstn} (${c.capacity} cap)`;
+        sel.appendChild(opt);
+      });
+    });
+    if (ids.length) logEv(`${ids.length} CallerIDs loaded`,'ev-live');
+  } catch(e) {}
+}
+
+// ════════════════════════════════════════════════════════════════
+// NOTES
+// ════════════════════════════════════════════════════════════════
+async function submitNote() {
+  const name  = document.getElementById('note-name')?.value.trim();
+  const phone = document.getElementById('note-phone')?.value.trim();
+  const msg   = document.getElementById('note-msg')?.value.trim();
+  const el    = document.getElementById('note-status');
+  if (!name||!phone||!msg) { if(el){el.style.color='var(--red)';el.textContent='All fields required.';} return; }
+  if(el){el.style.color='var(--muted)';el.textContent='Saving…';}
+  const res  = await fetch(`${API}/api/notes/add`, {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({token:TOKEN, name, phone, msg})
+  });
+  const data = await res.json();
+  if (data.success) {
+    if(el){el.style.color='var(--green)';el.textContent='✅ Saved!';}
+    const m = document.getElementById('note-msg'); if(m) m.value='';
+    renderNotes([data.note,..._localNotes]);
+    logEv(`📝 Note: "${msg.substring(0,35)}…"`, 'ev-note');
+    setTimeout(()=>{if(el)el.textContent='';},3000);
+  } else {
+    if(el){el.style.color='var(--red)';el.textContent='Failed.';}
+  }
+}
+
+async function loadNotes() {
+  const res  = await fetch(`${API}/api/notes`);
+  const data = await res.json();
+  _localNotes = data.notes || [];
+  renderNotes(_localNotes);
+}
+
+function renderNotes(notes) {
+  _localNotes = notes;
+  const html = !notes.length
+    ? '<div class="empty-state"><div class="ico">📋</div><p>No notes yet.</p></div>'
+    : notes.slice(0,30).map(n=>`
+        <div class="note-item">
+          <div class="note-meta">
+            <span class="note-contact">${esc(n.name)}</span>
+            <span class="note-time">${new Date(n.created_at||Date.now()).toLocaleTimeString()}</span>
+          </div>
+          <div class="note-phone">${esc(n.phone)}</div>
+          <div class="note-msg">${esc(n.msg)}</div>
+        </div>`).join('');
+
+  // Render in all note-list containers (mobile + desktop)
+  document.querySelectorAll('#notes-list').forEach(el => el.innerHTML = html);
+  const cnt = notes.length ? `${notes.length} notes` : '';
+  document.querySelectorAll('#notes-count,#notes-count-desk').forEach(el => { if(el) el.textContent=cnt; });
+}
+
+// ════════════════════════════════════════════════════════════════
+// WEBSOCKET
+// ════════════════════════════════════════════════════════════════
+function connectWebSocket() {
+  const proto = location.protocol==='https:'?'wss':'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.onopen = () => {
+    setWsDot(true);
+    const el = document.getElementById('ws-text-desk');
+    if (el) el.textContent = 'Connected';
+    logEv('WebSocket connected','ev-live');
+  };
+  ws.onclose = () => {
+    setWsDot(false);
+    const el = document.getElementById('ws-text-desk');
+    if(el) el.textContent = 'Reconnecting…';
+    setTimeout(connectWebSocket, 3000);
+  };
+  ws.onmessage = e => {
+    const msg = JSON.parse(e.data);
+    if (msg.event==='new_note')  renderNotes([msg.note,..._localNotes]);
+    if (msg.event==='cdr')       logEv(`CDR received`,'ev-cdr');
+    if (msg.event==='live_event') {
+      logEv(`[${msg.type}]`,'ev-live');
+      if (msg.type==='incoming'||msg.type==='in_started') {
+        const ph = msg.data?.from||msg.data?.caller||'Unknown';
+        showOverlay(ph); updateCallUI(ph,'Incoming','Ringing');
+      }
+    }
+    if (msg.event==='status_change') logEv(`Status: ${msg.status}`,'ev-status');
+  };
+}
+
+function setWsDot(online) {
+  const dot = document.getElementById('ws-dot');
+  if (!dot) return;
+  dot.classList.toggle('offline', !online);
+}
+
+// ════════════════════════════════════════════════════════════════
+// LOGOUT
+// ════════════════════════════════════════════════════════════════
+async function doLogout() {
+  if(piopiy) piopiy.logout();
+  if(ws) ws.close();
+  window.removeEventListener('resize', checkLayout);
+  await fetch(`${API}/api/logout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:TOKEN})});
+  TOKEN=null; AGENT=null; currentCall=null; _autoAnswer=false;
+  stopCallTimer();
+  document.getElementById('app-screen').style.display   = 'none';
+  document.getElementById('login-screen').style.display = 'flex';
+}
+
+// ════════════════════════════════════════════════════════════════
+// EVENT LOG
+// ════════════════════════════════════════════════════════════════
+// Hidden store so log persists across tab switches
+const _logStore = [];
+
+function logEv(text, cls='') {
+  const now = new Date().toLocaleTimeString('en-GB',{hour12:false,hour:'2-digit',minute:'2-digit'});
+  _logStore.unshift({now,text,cls});
+  if(_logStore.length>200) _logStore.pop();
+
+  // Write to any visible #event-log
+  document.querySelectorAll('#event-log').forEach(log => {
+    const div = document.createElement('div');
+    div.className='ev-item';
+    div.innerHTML=`<span class="ev-time">${now}</span><span class="ev-text ${cls}">${esc(text)}</span>`;
+    log.prepend(div);
+    while(log.children.length>120) log.removeChild(log.lastChild);
+  });
+}
+
+function clearLog() {
+  _logStore.length = 0;
+  document.querySelectorAll('#event-log').forEach(log => {
+    log.innerHTML='<div class="ev-item"><span class="ev-time">--:--</span><span class="ev-text muted">Cleared</span></div>';
+  });
+}
+
+// ════════════════════════════════════════════════════════════════
+// UTILS
+// ════════════════════════════════════════════════════════════════
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+</script>
+</body>
+</html>
