@@ -1,402 +1,279 @@
 """
 TeleCMI Agent Dashboard - FastAPI Backend
-Handles: Agent login, status toggle, call events via webhook, notes management
+==========================================
+Proxies REST calls to the TeleCMI CHUB API (https://doc.telecmi.com/chub/docs/get-started)
+so that the agent id/password/app-secret never sit in browser JS, and stores
+short-lived server-side state: agent session, current status (Available /
+Dialer / Break), auto-answer preference and an in-memory call log fed by the
+TeleCMI CDR webhook.
+
+Actual call media (ringing/answer/hold/mute/hangup) is handled client side in
+the browser via the PIOPIY WebRTC SDK (piopiyjs) — that part cannot go through
+a Python backend because it is a live WebRTC/SIP session in the browser.
+
+Run:
+    pip install fastapi uvicorn httpx --break-system-packages
+    uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 """
 
-from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
-import httpx
-import asyncio
-import json
 import time
-from pathlib import Path
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Literal
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-BASE_DIR = Path(__file__).resolve().parent
+TELECMI_BASE = "https://rest.telecmi.com/v2"
+SBC_LOGOUT_URL = "https://rest.connle.com/sbc/logout"
 
 app = FastAPI(title="TeleCMI Agent Dashboard")
-
-# Auto-create static folder if missing, then mount it
-STATIC_DIR = BASE_DIR / "static"
-STATIC_DIR.mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ─── Auto-download PIOPIY SDK on startup if missing ──────────────────────────
-PIOPIY_SDK = STATIC_DIR / "piopiy.min.js"
-PIOPIY_NPM_TARBALL = "https://registry.npmjs.org/piopiyjs/-/piopiyjs-0.15.0.tgz"
+# ---------------------------------------------------------------------------
+# In-memory state (swap for Redis/DB in production — this resets on restart)
+# ---------------------------------------------------------------------------
 
-@app.on_event("startup")
-async def download_sdk_if_missing():
-    if PIOPIY_SDK.exists():
-        return
-    print("📦 Downloading PIOPIY SDK...")
-    import tarfile, io
-    async with httpx.AsyncClient(follow_redirects=True, timeout=30) as client:
-        try:
-            resp = await client.get(PIOPIY_NPM_TARBALL)
-            with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tar:
-                member = tar.getmember("package/dist/piopiy.min.js")
-                f = tar.extractfile(member)
-                PIOPIY_SDK.write_bytes(f.read())
-            print(f"✅ PIOPIY SDK saved to {PIOPIY_SDK}")
-        except Exception as e:
-            print(f"⚠️  Could not download PIOPIY SDK: {e}")
-            print("   Place piopiy.min.js manually in the 'static' folder.")
+SESSIONS: dict[str, dict] = {}          # token -> {agent_id, name, ...}
+AGENT_STATE: dict[str, dict] = {}       # agent_id -> {status, auto_answer, status_since}
+CALL_LOG: list[dict] = []               # rolling log fed by the CDR webhook
+NOTES_LOG: dict[str, list[dict]] = {}   # from_number -> [ {msg, date, agent} ]
 
-# ─── In-memory store (replace with DB in production) ─────────────────────────
-session_store: dict = {}          # token → agent info
-active_call_store: dict = {}      # token → current call details
-notes_store: list = []            # all notes (keyed by call/number)
-websocket_clients: list = []      # live WebSocket connections
+MAX_CALL_LOG = 200
 
-TELECMI_BASE = "https://rest.telecmi.com/v2"
+StatusType = Literal["available", "dialer", "break"]
 
-# ─── Pydantic Models ──────────────────────────────────────────────────────────
+
+def _agent_bucket(agent_id: str) -> dict:
+    if agent_id not in AGENT_STATE:
+        AGENT_STATE[agent_id] = {
+            "status": "available",
+            "auto_answer": False,
+            "status_since": time.time(),
+        }
+    return AGENT_STATE[agent_id]
+
+
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
+
 class LoginRequest(BaseModel):
-    user_id: str
+    id: str
     password: str
 
-class StatusToggleRequest(BaseModel):
-    token: str
-    status: str   # "available" | "dialer" | "break"
 
-class AddNoteRequest(BaseModel):
+class LogoutRequest(BaseModel):
+    agent_id: str
+    password: str
+    domain: str = "sbcind.telecmi.com"
+
+
+class StatusRequest(BaseModel):
+    agent_id: str
+    status: StatusType
+
+
+class AutoAnswerRequest(BaseModel):
+    agent_id: str
+    enabled: bool
+
+
+class NoteRequest(BaseModel):
     token: str
-    name: str
-    phone: str
+    name: str = "Unknown"
+    from_number: int
     msg: str
 
-class CallActionRequest(BaseModel):
+
+class HistoryRequest(BaseModel):
     token: str
-    action: str   # answer | reject | hangup | hold | unhold | mute | unmute
+    type: int = 1          # 0 = missed, 1 = answered
+    from_ts: Optional[int] = None
+    to_ts: Optional[int] = None
+    page: int = 1
+    limit: int = 10
 
-class ManualCallRequest(BaseModel):
-    token: str
-    to: str           # destination number with country code
-    callerid: str = ""  # optional caller ID override
-    region: str = "global"  # "india" | "global"
 
-# ─── WebSocket broadcast helper ──────────────────────────────────────────────
-async def broadcast(data: dict):
-    dead = []
-    for ws in websocket_clients:
-        try:
-            await ws.send_json(data)
-        except Exception:
-            dead.append(ws)
-    for ws in dead:
-        websocket_clients.remove(ws)
+# ---------------------------------------------------------------------------
+# Static frontend
+# ---------------------------------------------------------------------------
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# AUTH ENDPOINTS
-# ═══════════════════════════════════════════════════════════════════════════════
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse("static/index.html")
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
 @app.post("/api/login")
-async def agent_login(req: LoginRequest):
-    """Login agent and get user token from TeleCMI."""
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(
-                f"{TELECMI_BASE}/user/login",
-                json={"id": req.user_id, "password": req.password},
-                timeout=10,
-            )
-            data = resp.json()
-        except Exception as e:
-            raise HTTPException(502, f"TeleCMI unreachable: {e}")
+async def login(payload: LoginRequest):
+    """
+    Exchanges agent id/password for a TeleCMI user token.
+    https://rest.telecmi.com/v2/user/login
+    """
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post(f"{TELECMI_BASE}/user/login", json=payload.model_dump())
 
-    if data.get("code") != 200:
-        raise HTTPException(401, "Invalid credentials")
+    if r.status_code != 200:
+        raise HTTPException(status_code=r.status_code, detail="Invalid agent id or password")
 
-    token = data["token"]
-    session_store[token] = {
-        "token": token,
-        "agent": data["agent"],
-        "status": "dialer",           # dialer | break
-        "logged_in_at": datetime.now(timezone.utc).isoformat(),
-    }
-    return {"success": True, "token": token, "agent": data["agent"]}
+    data = r.json()
+    token = data.get("token")
+    agent = data.get("agent", {})
+    agent_id = agent.get("id", payload.id)
+
+    SESSIONS[token] = {"agent_id": agent_id, "agent": agent, "logged_in_at": time.time()}
+    _agent_bucket(agent_id)  # ensure a status bucket exists, defaults to "available"
+
+    return {"token": token, "agent": agent}
 
 
 @app.post("/api/logout")
-async def agent_logout(req: dict):
-    token = req.get("token")
-    session_store.pop(token, None)
-    active_call_store.pop(token, None)
-    return {"success": True}
-
-
-@app.get("/api/session/{token}")
-async def get_session(token: str):
-    session = session_store.get(token)
-    if not session:
-        raise HTTPException(404, "Session not found")
-    return session
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# STATUS TOGGLE  (Available | Dialer | Break)
-# NOTE: TeleCMI has NO REST API for setting agent status. The PIOPIY SDK login
-# state is the only switch TeleCMI knows about. These labels are stored locally
-# in our session and broadcast via WebSocket to keep all browser tabs in sync.
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.post("/api/status")
-async def set_agent_status(req: StatusToggleRequest):
-    """Store status locally; broadcast to all WebSocket clients.
-    TeleCMI has no REST API for agent status — PIOPIY SDK login/logout is the
-    only on/off mechanism. We track the label here for UI sync purposes only.
+async def logout(payload: LogoutRequest):
     """
-    session = session_store.get(req.token)
-    if not session:
-        raise HTTPException(401, "Not authenticated")
+    Cleanly ends the SBC session.
+    https://rest.connle.com/sbc/logout
+    """
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post(SBC_LOGOUT_URL, json=payload.model_dump())
 
-    if req.status not in ("available", "dialer", "break"):
-        raise HTTPException(400, "status must be available | dialer | break")
-
-    prev = session.get("status", "dialer")
-    session["status"] = req.status
-    session["status_changed_at"] = datetime.now(timezone.utc).isoformat()
-    session_store[req.token] = session
-
-    await broadcast({
-        "event": "status_change",
-        "status": req.status,
-        "prev_status": prev,
-        "agent": session["agent"],
-    })
-    return {"success": True, "status": req.status}
+    AGENT_STATE.pop(payload.agent_id, None)
+    return JSONResponse(status_code=r.status_code, content=r.json() if r.content else {})
 
 
-@app.get("/api/break/{token}")
-async def get_break_info(token: str):
-    """Fetch remaining break hours from TeleCMI."""
-    if token not in session_store:
-        raise HTTPException(401, "Not authenticated")
+# ---------------------------------------------------------------------------
+# Agent status: Available / Dialer / Break + auto-answer toggle
+#
+# NOTE: TeleCMI's public REST API does not expose a "set agent status"
+# endpoint (only "Get Break" for reporting on remaining break time). Live
+# presence/ACD routing is managed inside the TeleCMI dashboard itself.
+# These endpoints let *this* app track and display status for the agent's
+# own UI, break-duration timestamps, and to gate auto-answer behaviour.
+# ---------------------------------------------------------------------------
 
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(
-                f"{TELECMI_BASE}/user_get_break",
-                json={"token": token},
-                timeout=10,
-            )
-            return resp.json()
-        except Exception as e:
-            raise HTTPException(502, f"TeleCMI error: {e}")
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# WEBHOOK — TeleCMI sends CDR & Live Events here
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.post("/webhook/cdr")
-async def receive_cdr(request: Request):
-    """Receive Call Detail Record from TeleCMI after call ends."""
-    data = await request.json()
-    data["received_at"] = datetime.now(timezone.utc).isoformat()
-    await broadcast({"event": "cdr", "data": data})
-    return JSONResponse({"status": "ok"})
+@app.post("/api/status")
+def set_status(payload: StatusRequest):
+    bucket = _agent_bucket(payload.agent_id)
+    bucket["status"] = payload.status
+    bucket["status_since"] = time.time()
+    return {"agent_id": payload.agent_id, **bucket}
 
 
-@app.post("/webhook/live")
-async def receive_live_event(request: Request):
-    """Receive live call events (incoming, answered, hangup etc.) from TeleCMI."""
-    data = await request.json()
-    event_type = data.get("event") or data.get("status") or "unknown"
-
-    # Store current call in memory keyed by agent extension
-    agent_ext = str(data.get("agent_ext") or data.get("user_ext") or "")
-    if agent_ext:
-        if event_type in ("ended", "hangup", "missed"):
-            active_call_store.pop(agent_ext, None)
-        else:
-            active_call_store[agent_ext] = {
-                **data,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }
-
-    await broadcast({"event": "live_event", "type": event_type, "data": data})
-    return JSONResponse({"status": "ok"})
+@app.get("/api/status/{agent_id}")
+def get_status(agent_id: str):
+    return {"agent_id": agent_id, **_agent_bucket(agent_id)}
 
 
-@app.get("/api/active-call/{token}")
-async def get_active_call(token: str):
-    """Return current live call info for logged-in agent."""
-    session = session_store.get(token)
-    if not session:
-        raise HTTPException(401, "Not authenticated")
-
-    ext = str(session["agent"].get("inet_no", ""))
-    call = active_call_store.get(ext)
-    return {"active_call": call}
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# MANUAL CALL  (Click-to-Call via TeleCMI API)
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.post("/api/call/manual")
-async def place_manual_call(req: ManualCallRequest):
-    """Place an outbound call using TeleCMI Click-to-Call API."""
-    session = session_store.get(req.token)
-    if not session:
-        raise HTTPException(401, "Not authenticated")
-
-    # Choose India or global endpoint
-    endpoint = (
-        f"{TELECMI_BASE}/ind/click2call"
-        if req.region == "india"
-        else f"{TELECMI_BASE}/click2call"
-    )
-
-    payload: dict = {"token": req.token, "to": int(req.to)}
-    if req.callerid:
-        payload["callerid"] = int(req.callerid)
-
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(endpoint, json=payload, timeout=15)
-            data = resp.json()
-        except Exception as e:
-            raise HTTPException(502, f"TeleCMI error: {e}")
-
-    if data.get("code") == 200:
-        call_info = {
-            "direction": "Outgoing",
-            "number": req.to,
-            "status": "Dialing",
-            "request_id": data.get("request_id", ""),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }
-        ext = str(session["agent"].get("inet_no", req.token))
-        active_call_store[ext] = call_info
-        await broadcast({"event": "manual_call_started", "data": call_info})
-
-    return data
+@app.post("/api/auto-answer")
+def set_auto_answer(payload: AutoAnswerRequest):
+    bucket = _agent_bucket(payload.agent_id)
+    bucket["auto_answer"] = payload.enabled
+    return {"agent_id": payload.agent_id, **bucket}
 
 
-@app.get("/api/callerids/{token}")
-async def get_caller_ids(token: str):
-    """Fetch available caller IDs for this agent."""
-    if token not in session_store:
-        raise HTTPException(401, "Not authenticated")
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(
-                f"{TELECMI_BASE}/get_callerid",
-                json={"token": token},
-                timeout=10,
-            )
-            return resp.json()
-        except Exception as e:
-            raise HTTPException(502, f"TeleCMI error: {e}")
+@app.post("/api/break-remaining")
+async def break_remaining(payload: dict):
+    """
+    Proxies TeleCMI's 'Get Break' endpoint: remaining break allowance today.
+    https://rest.telecmi.com/v2/user_get_break
+    """
+    token = payload.get("token")
+    if not token:
+        raise HTTPException(400, "token is required")
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post(f"{TELECMI_BASE}/user_get_break", json={"token": token})
+    return JSONResponse(status_code=r.status_code, content=r.json())
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# NOTES
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.post("/api/notes/add")
-async def add_note(req: AddNoteRequest):
-    """Add a note for a contact via TeleCMI API."""
-    session = session_store.get(req.token)
-    if not session:
-        raise HTTPException(401, "Not authenticated")
 
-    ts = int(time.time() * 1000)   # UTC ms timestamp
+# ---------------------------------------------------------------------------
+# Post-call notes
+# ---------------------------------------------------------------------------
 
-    async with httpx.AsyncClient() as client:
-        try:
-            resp = await client.post(
-                f"{TELECMI_BASE}/user/notes/add",
-                json={
-                    "token": req.token,
-                    "name": req.name,
-                    "from": int(req.phone),
-                    "date": ts,
-                    "msg": req.msg,
-                },
-                timeout=10,
-            )
-            result = resp.json()
-        except Exception as e:
-            raise HTTPException(502, f"TeleCMI error: {e}")
-
-    # Also cache locally for instant display
-    local_note = {
-        "id": ts,
-        "name": req.name,
-        "phone": req.phone,
-        "msg": req.msg,
-        "agent": session["agent"].get("name"),
-        "created_at": datetime.now(timezone.utc).isoformat(),
+@app.post("/api/notes")
+async def add_note(payload: NoteRequest):
+    """
+    https://rest.telecmi.com/v2/user/notes/add
+    """
+    body = {
+        "token": payload.token,
+        "name": payload.name,
+        "from": payload.from_number,
+        "date": int(time.time() * 1000),
+        "msg": payload.msg,
     }
-    notes_store.insert(0, local_note)
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post(f"{TELECMI_BASE}/user/notes/add", json=body)
 
-    await broadcast({"event": "new_note", "note": local_note})
-    return {"success": True, "note": local_note, "telecmi": result}
-
-
-@app.get("/api/notes")
-async def get_notes():
-    """Return all locally cached notes."""
-    return {"notes": notes_store[:50]}   # last 50
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# CALL HISTORY (from TeleCMI)
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.get("/api/calls/incoming/{token}")
-async def incoming_calls(token: str):
-    if token not in session_store:
-        raise HTTPException(401, "Not authenticated")
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(
-            f"{TELECMI_BASE}/user/incoming",
-            json={"token": token},
-            timeout=10,
+    if r.status_code == 200:
+        NOTES_LOG.setdefault(str(payload.from_number), []).append(
+            {"msg": payload.msg, "date": body["date"], "agent": payload.name}
         )
-        return resp.json()
+    return JSONResponse(status_code=r.status_code, content=r.json())
 
 
-@app.get("/api/calls/outgoing/{token}")
-async def outgoing_calls(token: str):
-    if token not in session_store:
-        raise HTTPException(401, "Not authenticated")
-    async with httpx.AsyncClient() as client:
-        resp = await client.post(
-            f"{TELECMI_BASE}/user/outgoing",
-            json={"token": token},
-            timeout=10,
-        )
-        return resp.json()
+@app.get("/api/notes/{from_number}")
+def get_local_notes(from_number: str):
+    """Locally cached notes for quick display (bypasses needing a fresh token)."""
+    return {"from": from_number, "notes": NOTES_LOG.get(from_number, [])}
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# WEBSOCKET — Browser connects here for real-time push
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    websocket_clients.append(websocket)
-    try:
-        while True:
-            await websocket.receive_text()   # keep alive
-    except WebSocketDisconnect:
-        if websocket in websocket_clients:
-            websocket_clients.remove(websocket)
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# FRONTEND — Serve the single-page UI
-# ═══════════════════════════════════════════════════════════════════════════════
-@app.get("/", response_class=HTMLResponse)
-async def serve_ui():
-    html_path = BASE_DIR / "templates" / "index.html"
-    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
+# ---------------------------------------------------------------------------
+# Call history (server-proxied) — https://rest.telecmi.com/v2/user/in_cdr
+# ---------------------------------------------------------------------------
+
+@app.post("/api/history")
+async def call_history(payload: HistoryRequest):
+    now_ms = int(time.time() * 1000)
+    body = {
+        "type": payload.type,
+        "token": payload.token,
+        "from": payload.from_ts or (now_ms - 24 * 3600 * 1000),
+        "to": payload.to_ts or now_ms,
+        "page": payload.page,
+        "limit": min(payload.limit, 10),
+    }
+    async with httpx.AsyncClient(timeout=15) as client:
+        r = await client.post(f"{TELECMI_BASE}/user/in_cdr", json=body)
+    return JSONResponse(status_code=r.status_code, content=r.json())
+
+
+# ---------------------------------------------------------------------------
+# Live call log fed by the TeleCMI CDR webhook
+# Configure this URL (https://YOUR_DOMAIN/webhook/cdr) in the TeleCMI
+# dashboard under Settings -> Webhooks so completed calls show up here.
+# https://doc.telecmi.com/chub/docs/webhooks-overview
+# ---------------------------------------------------------------------------
+
+@app.post("/webhook/cdr")
+async def telecmi_webhook(request: Request):
+    cdr = await request.json()
+    cdr["_received_at"] = datetime.now(timezone.utc).isoformat()
+    CALL_LOG.insert(0, cdr)
+    del CALL_LOG[MAX_CALL_LOG:]
+    return {"status": "ok"}
+
+
+@app.get("/api/call-log")
+def call_log(limit: int = 25):
+    return {"calls": CALL_LOG[:limit]}
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="127.0.0.1", port=8000, reload=True)
+
+    uvicorn.run(app, host="0.0.0.0", port=8000)
