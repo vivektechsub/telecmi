@@ -238,6 +238,21 @@
         <div class="switch" id="autoAnswerToggle" data-active="false"><div class="knob"></div></div>
       </div>
 
+      <!-- Forward to phone -->
+      <div class="card">
+        <h2>Forward to my phone</h2>
+        <label>Your mobile number (with country code)</label>
+        <input type="tel" id="forwardNumber" placeholder="919XXXXXXXXX" style="margin-bottom:12px;" />
+        <div class="toggle-row" style="padding:0;border:none;background:transparent;margin-bottom:10px;">
+          <div class="label">
+            <b>Forward when on Dialer / Break</b>
+            <span>Calls ring your phone instead of the browser</span>
+          </div>
+          <div class="switch" id="forwardToggle" data-active="false"><div class="knob"></div></div>
+        </div>
+        <div class="status-meta" style="text-align:left;margin-top:0;" id="forwardMeta">Not configured yet</div>
+      </div>
+
       <!-- Dialer -->
       <div class="card">
         <h2>Make a call</h2>
@@ -267,7 +282,17 @@
       <!-- Post-call notes -->
       <div class="card hidden" id="notesPanel">
         <h2>Call notes</h2>
-        <div class="meta" style="margin-bottom:10px;color:var(--muted);font-size:12px;" id="notesFor"></div>
+        <div class="card" style="background:var(--panel-2);padding:12px 14px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;font-size:13px;">
+            <span style="color:var(--muted);">Number</span><b id="noteCallNumber">—</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px;">
+            <span style="color:var(--muted);">Duration</span><b id="noteCallDuration">0:00</b>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px;">
+            <span style="color:var(--muted);">Call type</span><b id="noteCallType">—</b>
+          </div>
+        </div>
         <textarea id="noteText" placeholder="What was this call about?"></textarea>
         <button class="save-note" id="saveNoteBtn">Save note</button>
       </div>
@@ -303,6 +328,10 @@ let piopiy = null;
 let session = { token: null, agentId: null, agentName: null, password: null, domain: null };
 let currentCallNumber = null;
 let lastEndedNumber = null;
+let callAnswered = false;
+let callStartTs = null;
+let lastCallDuration = 0;
+let lastCallType = 'not_connected'; // 'connected' | 'not_connected'
 let statusSinceTs = Date.now();
 let statusInterval = null;
 
@@ -388,6 +417,8 @@ function initPiopiy(){
 
   piopiy.on('inComingCall', (o) => {
     currentCallNumber = (o && (o.from || o.number)) || 'Unknown';
+    callAnswered = false;
+    callStartTs = null;
     document.getElementById('incomingNumber').textContent = currentCallNumber;
     document.getElementById('incomingSheet').classList.add('show');
 
@@ -404,6 +435,8 @@ function initPiopiy(){
     document.getElementById('incomingSheet').classList.remove('show');
     showCallPanel(currentCallNumber || document.getElementById('dialNumber').value);
     setCallStatus('In progress');
+    callAnswered = true;
+    callStartTs = Date.now();
     setStatus('dialer'); // agent is now busy on a call
   });
 
@@ -413,7 +446,20 @@ function initPiopiy(){
   piopiy.on('hold', () => setCtl('ctlHold', true));
   piopiy.on('unhold', () => setCtl('ctlHold', false));
 
-  piopiy.on('error', (o) => toast('Call error (' + (o.code||'?') + ')'));
+  piopiy.on('error', (o) => {
+    const messages = {
+      1002: o && o.status ? o.status : 'Call could not be placed',
+      407: 'Login rejected — check agent ID/password',
+      405: 'Too many connections — log out other sessions and retry',
+    };
+    toast(messages[o && o.code] || ('Call error (' + (o && o.code || '?') + ')'));
+    document.getElementById('callPanel').classList.add('hidden');
+  });
+
+  piopiy.on('mediaFailed', () => {
+    toast('Microphone blocked — allow mic access, and make sure the page is loaded over HTTPS (or localhost).');
+    document.getElementById('callPanel').classList.add('hidden');
+  });
 }
 
 function setConn(live){
@@ -429,16 +475,40 @@ function setCtl(id, active){ document.getElementById(id).setAttribute('data-acti
 
 function endCallUI(){
   lastEndedNumber = currentCallNumber;
+  lastCallType = callAnswered ? 'connected' : 'not_connected';
+  lastCallDuration = callAnswered && callStartTs ? Math.round((Date.now() - callStartTs) / 1000) : 0;
+
   document.getElementById('incomingSheet').classList.remove('show');
   document.getElementById('callPanel').classList.add('hidden');
   ['ctlMute','ctlHold','ctlKeypad'].forEach(id=>setCtl(id,false));
   document.getElementById('keypadRow').classList.add('hidden');
+
   if(lastEndedNumber){
-    document.getElementById('notesFor').textContent = 'Regarding call with ' + lastEndedNumber;
+    document.getElementById('noteCallNumber').textContent = lastEndedNumber;
+    document.getElementById('noteCallDuration').textContent = formatDuration(lastCallDuration);
+    document.getElementById('noteCallType').textContent = callAnswered ? 'Connected' : 'Not connected';
     document.getElementById('notesPanel').classList.remove('hidden');
+    logCallAutomatically(lastEndedNumber, lastCallDuration, lastCallType); // fire-and-forget, no user action needed
   }
   setStatus('available');
   loadCallLog();
+}
+async function logCallAutomatically(number, durationSeconds, callType){
+  try{
+    await api('/api/log-call', {
+      number: String(number),
+      user_id: session.agentId,
+      agent_name: session.agentName,
+      duration_seconds: durationSeconds,
+      call_type: callType
+    });
+  }catch(e){
+    toast('Call log not saved to sheet: ' + e.message);
+  }
+}
+function formatDuration(sec){
+  sec = Math.max(0, sec|0);
+  return Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0');
 }
 
 // ---------- incoming call actions ----------
@@ -449,12 +519,17 @@ document.getElementById('acceptBtn').addEventListener('click', () => {
 document.getElementById('rejectBtn').addEventListener('click', () => {
   piopiy.reject();
   document.getElementById('incomingSheet').classList.remove('show');
+  endCallUI(); // rejected calls are "not connected" but still get logged with a note
 });
 
 // ---------- dialer ----------
 document.getElementById('callBtn').addEventListener('click', () => {
-  const num = document.getElementById('dialNumber').value.trim();
-  if(!num) return toast('Enter a number to call');
+  if(!piopiy || !piopiy.isConnected()){
+    return toast('Not connected yet — wait for the green "Connected" dot, then retry.');
+  }
+  const raw = document.getElementById('dialNumber').value.trim();
+  const num = raw.replace(/[^\d]/g, ''); // TeleCMI expects digits only (country code + number), no +, spaces or dashes
+  if(!num) return toast('Enter a valid number to call');
   currentCallNumber = num;
   piopiy.call(num);
   showCallPanel(num);
@@ -510,7 +585,41 @@ async function refreshStatus(){
     setStatus(res.status || 'available');
     setAutoAnswer(!!res.auto_answer);
   }catch(e){}
+  try{
+    const fwd = await apiGet('/api/forward/' + session.agentId);
+    if(fwd.forward_number) document.getElementById('forwardNumber').value = fwd.forward_number;
+    document.getElementById('forwardToggle').setAttribute('data-active', !!fwd.forward_enabled);
+    updateForwardMeta(fwd);
+  }catch(e){}
 }
+function updateForwardMeta(fwd){
+  const box = document.getElementById('forwardMeta');
+  if(!fwd.forward_number){ box.textContent = 'Add your number, then turn this on.'; return; }
+  box.textContent = fwd.forward_enabled
+    ? `On — calls forward to ${fwd.forward_number} while you're on Dialer or Break.`
+    : `Off — calls only ring this browser.`;
+}
+async function saveForwardSettings(){
+  const number = document.getElementById('forwardNumber').value.trim();
+  const enabled = document.getElementById('forwardToggle').getAttribute('data-active') === 'true';
+  if(enabled && !number){ toast('Enter your phone number first'); document.getElementById('forwardToggle').setAttribute('data-active','false'); return; }
+  try{
+    const res = await api('/api/forward', {
+      agent_id: session.agentId,
+      forward_number: number,
+      forward_on: ['dialer','break'],
+      enabled
+    });
+    updateForwardMeta(res);
+    toast(enabled ? 'Forwarding turned on' : 'Forwarding turned off');
+  }catch(e){ toast('Could not save: ' + e.message); }
+}
+document.getElementById('forwardToggle').addEventListener('click', () => {
+  const t = document.getElementById('forwardToggle');
+  t.setAttribute('data-active', t.getAttribute('data-active') !== 'true');
+  saveForwardSettings();
+});
+document.getElementById('forwardNumber').addEventListener('change', saveForwardSettings);
 
 // ---------- auto-answer toggle ----------
 function getAutoAnswer(){ return document.getElementById('autoAnswerToggle').getAttribute('data-active') === 'true'; }
@@ -527,13 +636,28 @@ document.getElementById('saveNoteBtn').addEventListener('click', async () => {
   const msg = document.getElementById('noteText').value.trim();
   if(!msg) return toast('Write a note first');
   if(!lastEndedNumber) return toast('No recent call to attach this note to');
-  const fromNumber = parseInt(String(lastEndedNumber).replace(/\D/g,'')) || 0;
+
+  const btn = document.getElementById('saveNoteBtn');
+  btn.disabled = true; btn.textContent = 'Saving…';
   try{
-    await api('/api/notes', { token: session.token, name: session.agentName, from_number: fromNumber, msg });
+    await api('/api/notes', {
+      number: String(lastEndedNumber),
+      user_id: session.agentId,
+      agent_name: session.agentName,
+      duration_seconds: lastCallDuration,
+      call_type: lastCallType,
+      notes: msg,
+      token: session.token
+    });
     document.getElementById('noteText').value = '';
-    document.getElementById('notesPanel').classList.add('hidden');
+    document.getElementById('notesPanel').classList.add('hidden'); // only clears once saved
+    lastEndedNumber = null;
     toast('Note saved');
-  }catch(e){ toast('Could not save note: ' + e.message); }
+  }catch(e){
+    toast('Could not save note: ' + e.message); // caller details stay visible, nothing lost
+  }finally{
+    btn.disabled = false; btn.textContent = 'Save note';
+  }
 });
 
 // ---------- recent calls (fed by TeleCMI CDR webhook) ----------
